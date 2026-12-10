@@ -147,17 +147,36 @@ defmodule Oban.Engines.Basic do
   def stage_jobs(%Config{} = conf, queryable, opts) do
     limit = Keyword.fetch!(opts, :limit)
 
+    query = Ecto.Queryable.to_query(queryable)
+
     subquery =
-      queryable
-      |> select([:id, :state])
-      |> where([j], j.state in ~w(scheduled retryable))
-      |> where([j], j.scheduled_at <= ^DateTime.utc_now())
-      |> order_by(desc: :scheduled_at, desc: :id)
-      |> limit(^limit)
+      case query.joins do
+        [] ->
+          query
+          |> where([j], j.state in ~w(scheduled retryable))
+          |> where([j], j.scheduled_at <= ^DateTime.utc_now())
+          |> order_by(desc: :scheduled_at, desc: :id)
+          |> limit(^limit)
+          |> select([j], %{id: j.id, state: j.state})
+          |> lock("FOR UPDATE SKIP LOCKED")
+
+        _joins ->
+          ids = select(query, [j], j.id)
+
+          Job
+          |> where([j], j.id in subquery(ids))
+          |> where([j], j.state in ~w(scheduled retryable))
+          |> where([j], j.scheduled_at <= ^DateTime.utc_now())
+          |> order_by(desc: :scheduled_at, desc: :id)
+          |> limit(^limit)
+          |> select([j], %{id: j.id, state: j.state})
+          |> lock("FOR UPDATE SKIP LOCKED")
+      end
 
     query =
       Job
-      |> join(:inner, [j], x in subquery(subquery), on: j.id == x.id)
+      |> with_cte("subset", as: ^subquery)
+      |> join(:inner, [j], x in fragment(~s("subset")), on: j.id == x.id)
       |> select([j, x], %{id: j.id, queue: j.queue, state: x.state})
 
     {_count, staged} = Repo.update_all(conf, query, set: [state: "available"])
