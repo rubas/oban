@@ -1,8 +1,6 @@
 defmodule Oban.Engines.BasicTest do
   use Oban.Case, async: true
 
-  import Ecto.Query
-
   alias Oban.Engines.Basic
 
   test "inserting jobs with a custom prefix" do
